@@ -32,5 +32,5 @@ Thumbs.db
 # Logs
 *.log
 
-# ML artifacts (local dev)
-data/
+# ML artifacts (local dev, project root only)
+/data/

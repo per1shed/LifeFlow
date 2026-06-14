@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "nsf_adult_duration",
+      "organization": "National Sleep Foundation",
+      "summary": "Взрослым 18–64 лет рекомендуется 7–9 ч сна"
+    },
+    {
+      "id": "aasm_watson_2015",
+      "organization": "AASM / Sleep Research Society",
+      "summary": "Взрослым нужно ≥7 ч сна для здоровья"
+    },
+    {
+      "id": "cbti_clinical",
+      "organization": "CBT-I (клиническая практика сомнологов)",
+      "summary": "Фиксированное время подъёма, постепенный сдвиг отбоя, ограничение «досыпания»"
+    },
+    {
+      "id": "cdc_nchs_2020",
+      "organization": "CDC NCHS",
+      "summary": "Медиана сна у взрослых в США ≈7.0 ч (NHIS 2020)"
+    }
+  ],
+  "adult_sleep_hours": {
+    "min": 7.0,
+    "recommended": 7.5,
+    "max": 9.0
+  },
+  "wind_down_minutes": 15,
+  "debt_recovery": {
+    "bed_advance_minutes_per_debt_hour": 25,
+    "max_bed_advance_minutes_per_night": 75,
+    "max_wake_delay_minutes_per_night": 30,
+    "wake_anchor_priority": true,
+    "min_debt_hours_for_adjustment": 1.0
+  },
+  "circadian": {
+    "max_daily_bed_shift_minutes": 30,
+    "max_weekend_wake_shift_minutes": 45,
+    "social_jet_lag_limit_minutes": 60
+  },
+  "quality": {
+    "good_score_threshold": 7,
+    "acceptable_score_threshold": 6
+  },
+  "stability": {
+    "stable_deviation_minutes": 30,
+    "unstable_deviation_minutes": 45
+  },
+  "population_priors": {
+    "median_sleep_hours": 7.0,
+    "median_bed_minutes": 1380,
+    "median_wake_minutes": 420,
+    "note": "CDC NHIS 2020: ~7 ч у взрослых; медианный отбой/подъём — ориентир для cold-start"
+  }
+}
