@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: lifeflow-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lifeflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lifeflow}
+      POSTGRES_DB: ${POSTGRES_DB:-lifeflow}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lifeflow} -d ${POSTGRES_DB:-lifeflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  bot:
+    build: .
+    container_name: lifeflow-bot
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-lifeflow}:${POSTGRES_PASSWORD:-lifeflow}@postgres:5432/${POSTGRES_DB:-lifeflow}
+      TELEGRAM_PROXY: ${TELEGRAM_PROXY:-}
+      ML_MODELS_DIR: /app/data/models
+    volumes:
+      - ml_models:/app/data/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  ml_models:
