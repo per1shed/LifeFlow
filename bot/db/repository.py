@@ -62,6 +62,19 @@ class Repository:
         assert row is not None
         return self._user_from_row(row)
 
+    async def get_user_by_id(self, user_id: int) -> User | None:
+        row = await self._pool.fetchrow(
+            """
+            SELECT id, telegram_id, utc_offset_hours, welcome_seen, created_at
+            FROM users
+            WHERE id = $1
+            """,
+            user_id,
+        )
+        if row is None:
+            return None
+        return self._user_from_row(row)
+
     async def mark_welcome_seen(self, user_id: int) -> User:
         row = await self._pool.fetchrow(
             """

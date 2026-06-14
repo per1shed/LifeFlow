@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -378,7 +378,7 @@ async def sleep_callback(
     await callback.answer()
 
 
-@router.message(SleepManualStates.waiting_interval)
+@router.message(SleepManualStates.waiting_interval, F.text, ~F.text.startswith("/"))
 async def sleep_manual_interval_input(
     message: Message,
     state: FSMContext,
@@ -415,7 +415,7 @@ async def sleep_manual_interval_input(
     await _prompt_sleep_score(message, state, 0, extra_delete_ids=[message.message_id])
 
 
-@router.message(SleepManualStates.waiting_wake)
+@router.message(SleepManualStates.waiting_wake, F.text, ~F.text.startswith("/"))
 async def sleep_manual_wake_input(
     message: Message,
     state: FSMContext,

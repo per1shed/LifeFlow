@@ -1,5 +1,6 @@
 from collections.abc import Iterable
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
@@ -135,6 +136,28 @@ async def apply_ui_from_callback(
 ) -> None:
     if not callback.message:
         return
+    try:
+        await callback.message.edit_text(text, reply_markup=markup)
+        await track_ui(
+            state,
+            callback.message.message_id,
+            stage,
+            ui_text=text,
+            **params,
+        )
+        return
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc).lower():
+            await track_ui(
+                state,
+                callback.message.message_id,
+                stage,
+                ui_text=text,
+                **params,
+            )
+            return
+    except Exception:
+        pass
     await replace_tracked_ui(
         callback.bot,
         callback.message.chat.id,

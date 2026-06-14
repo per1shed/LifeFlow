@@ -25,6 +25,7 @@ async def cmd_start(
     repo: Repository,
     state: FSMContext,
 ) -> None:
+    await state.clear()
     if welcome.user_needs_welcome(db_user):
         await welcome.prompt_welcome_message(message, state)
         return
@@ -86,10 +87,10 @@ async def menu_dispatch(
 
 def setup_routers() -> Router:
     root = Router(name="root")
+    root.include_router(router)
     root.include_router(welcome.router)
     root.include_router(timezone.router)
     root.include_router(goals.router)
-    root.include_router(router)
     root.include_router(sleep.router)
     root.include_router(graph.router)
     root.include_router(reminders.router)
