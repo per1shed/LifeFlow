@@ -184,6 +184,7 @@ _DAY_ROW_STEP = 0.78
 _DAY_TRACK_BASE = 0.72
 _DAY_LABEL_FONT = 9
 _DAY_LABEL_MARGIN = 0.35
+_WEEK_LABEL_FONT = 11
 
 
 def _estimate_text_width_hours(text: str, *, fontsize: float = _DAY_LABEL_FONT) -> float:
@@ -192,6 +193,11 @@ def _estimate_text_width_hours(text: str, *, fontsize: float = _DAY_LABEL_FONT) 
 
 def _single_time_width_hours(*, fontsize: float = _DAY_LABEL_FONT) -> float:
     return _estimate_text_width_hours("00:00", fontsize=fontsize)
+
+
+def _estimate_week_text_width_hours(text: str, *, fontsize: float = _WEEK_LABEL_FONT) -> float:
+    # X-axis in weekly chart is measured in hours, so we estimate text width in the same units.
+    return max(0.65, len(text) * 0.13 * (fontsize / 11.0))
 
 
 def _draw_day_segment_labels(
@@ -213,7 +219,7 @@ def _draw_day_segment_labels(
     text_kw = dict(
         fontsize=_DAY_LABEL_FONT,
         color=_WEEK_SLEEP_BORDER,
-        fontweight="600",
+        fontweight="700",
         zorder=3,
         clip_on=False,
     )
@@ -372,7 +378,7 @@ def _add_sleep_capsule(
             va="center",
             fontsize=7.5,
             color=_WEEK_SLEEP_BORDER,
-            fontweight="600",
+            fontweight="700",
             zorder=5,
             clip_on=True,
         )
@@ -390,7 +396,7 @@ def _add_sleep_capsule(
             va=valign,
             fontsize=7.5,
             color=_WEEK_SLEEP_BORDER,
-            fontweight="600",
+            fontweight="700",
             zorder=5,
             clip_on=True,
         )
@@ -454,35 +460,79 @@ def _add_horizontal_sleep_capsule(
 
     duration_h = width
     duration_text = f"{int(duration_h):d}ч {int(round((duration_h % 1) * 60)):02d}м"
+    center_x = start_x + width / 2
+    duration_font = 18
+    time_font = _WEEK_LABEL_FONT
+    inside_padding_h = 0.35
+    gap_h = 0.18
+    x_min = _WEEK_WINDOW_START_HOUR + 0.05
+    x_max = _WEEK_WINDOW_END_HOUR - 0.05
+
+    duration_w = _estimate_week_text_width_hours(duration_text, fontsize=duration_font)
+    start_w = _estimate_week_text_width_hours(start_label, fontsize=time_font)
+    end_w = _estimate_week_text_width_hours(end_label, fontsize=time_font)
+    full_inside_need = start_w + end_w + duration_w + 2 * gap_h + 2 * inside_padding_h
+    fits_all_inside = full_inside_need <= width
+
     ax.text(
-        start_x + width / 2,
+        center_x,
         row_y,
         duration_text,
         ha="center",
         va="center",
-        fontsize=18,
+        fontsize=duration_font,
         color=_TEXT,
         zorder=4,
     )
+
+    if fits_all_inside:
+        ax.text(
+            start_x + inside_padding_h,
+            row_y,
+            start_label,
+            ha="left",
+            va="center",
+            fontsize=time_font,
+            color=_TEXT,
+            zorder=4,
+        )
+        ax.text(
+            end_x - inside_padding_h,
+            row_y,
+            end_label,
+            ha="right",
+            va="center",
+            fontsize=time_font,
+            color=_TEXT,
+            zorder=4,
+        )
+        return
+
+    # If labels do not fit in the capsule without overlap:
+    # keep only duration inside and move start/end outside.
+    start_out_x = max(x_min, start_x - 0.12)
+    end_out_x = min(x_max, end_x + 0.12)
     ax.text(
-        start_x + 0.4,
+        start_out_x,
         row_y,
         start_label,
-        ha="left",
-        va="center",
-        fontsize=11,
-        color=_TEXT,
-        zorder=4,
-    )
-    ax.text(
-        end_x - 0.4,
-        row_y,
-        end_label,
         ha="right",
         va="center",
-        fontsize=11,
+        fontsize=time_font,
         color=_TEXT,
         zorder=4,
+        clip_on=False,
+    )
+    ax.text(
+        end_out_x,
+        row_y,
+        end_label,
+        ha="left",
+        va="center",
+        fontsize=time_font,
+        color=_TEXT,
+        zorder=4,
+        clip_on=False,
     )
 
 
@@ -650,7 +700,7 @@ def render_week_sleep_graph(
         f"Режим сна · {week_start.strftime('%d.%m')} – {week_end.strftime('%d.%m')}",
         color=_TEXT,
         fontsize=15,
-        fontweight="600",
+        fontweight="700",
         pad=24,
     )
     midnight_x = _WEEK_WINDOW_START_HOUR + 12
@@ -785,7 +835,7 @@ def render_day_timeline(
         f"{weekday}, {local_date.strftime('%d.%m.%Y')}",
         color=_TEXT,
         fontsize=15,
-        fontweight="600",
+        fontweight="700",
         pad=14,
     )
     ax.text(
@@ -952,7 +1002,7 @@ def render_rhythm_stability_graph(
     ax_top.set_xticks(range(1, 11))
     ax_top.set_xticklabels([])
     ax_top.grid(True, axis="x", color=_GRID, linewidth=0.7, alpha=0.85)
-    ax_top.set_title("Качество и простота засыпания (1–10)", loc="left", fontsize=12, color=_TEXT, pad=2, fontweight="600")
+    ax_top.set_title("Качество и простота засыпания (1–10)", loc="left", fontsize=12, color=_TEXT, pad=2, fontweight="700")
     ax_top.text(10.8, -0.5, "Простота засыпания", ha="right", va="center", fontsize=9, color=_TEXT_MUTED)
     ax_top.set_ylabel("Качество\nи простота\nзасыпания", color=_TEXT, fontsize=10)
     _style_clean_axes(ax_top)
@@ -988,7 +1038,7 @@ def render_rhythm_stability_graph(
     ax_mid.set_xticks([21, 23, 24, 27, 31, 33])
     ax_mid.set_xticklabels(["21:00", "23:00", "00:00", "03:00", "07:00", "09:00"], color=_TEXT, fontsize=10)
     ax_mid.grid(True, axis="x", color=_GRID, linewidth=0.7, alpha=0.85)
-    ax_mid.set_title("Стабилизация режима vs. Цель", loc="left", fontsize=12, color=_TEXT, pad=8, fontweight="600")
+    ax_mid.set_title("Стабилизация режима vs. Цель", loc="left", fontsize=12, color=_TEXT, pad=8, fontweight="700")
     ax_mid.set_ylabel("Стабильность\nрежима цель", color=_TEXT, fontsize=10)
     _style_clean_axes(ax_mid)
 
@@ -1037,7 +1087,7 @@ def render_rhythm_stability_graph(
     ax_bottom.set_yticks(range(1, 11))
     ax_bottom.set_yticklabels([str(i) for i in range(1, 11)], fontsize=10, color=_TEXT_MUTED)
     ax_bottom.grid(True, axis="y", color=_GRID, linewidth=0.7, alpha=0.85)
-    ax_bottom.set_title("Сравнение по типу пробуждения", loc="left", fontsize=12, color=_TEXT, pad=8, fontweight="600")
+    ax_bottom.set_title("Сравнение по типу пробуждения", loc="left", fontsize=12, color=_TEXT, pad=8, fontweight="700")
     ax_bottom.set_ylabel("Оценка", color=_TEXT, fontsize=10)
     _style_clean_axes(ax_bottom)
 
@@ -1045,7 +1095,7 @@ def render_rhythm_stability_graph(
         f"Качество сна · {week_start.strftime('%d.%m')} – {week_end.strftime('%d.%m')}",
         color=_TEXT,
         fontsize=15,
-        fontweight="600",
+        fontweight="700",
         y=0.99,
     )
     fig.tight_layout()
