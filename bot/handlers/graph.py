@@ -10,11 +10,8 @@ from bot.handlers import welcome
 from bot.keyboards.keyboards import GraphCallback, graph_kb, main_menu_kb
 from bot.texts import GRAPH_BUILDING_TEXT, GRAPH_CURRENT_WEEK_ALERT, MAIN_MENU_TEXT
 from bot.utils.sleep_graph import (
-    day_graph_caption,
     default_day_index,
-    local_date_for_day_index,
     local_week_bounds,
-    render_day_timeline,
     render_rhythm_stability_graph,
     render_week_sleep_graph,
     rhythm_graph_caption,
@@ -51,7 +48,9 @@ async def _build_graph(
     day_index: int,
 ) -> tuple[BufferedInputFile, str]:
     since, until = await _week_range_utc(utc_offset_hours, week_offset)
-    sleeps = await repo.get_completed_sleeps_between(user_id, since, until)
+    # Weekly chart uses a shifted window (12:00 -> next day 15:00), so
+    # we load sleeps by interval overlap, not only by wake timestamp.
+    sleeps = await repo.get_completed_sleeps_overlapping_interval(user_id, since, until)
     goal = await repo.get_sleep_goal(user_id)
     assert goal is not None
 
@@ -59,12 +58,6 @@ async def _build_graph(
         chart_bytes = render_week_sleep_graph(sleeps, utc_offset_hours, week_offset, goal)
         caption = week_graph_caption(week_offset, utc_offset_hours)
         filename = "week_sleep.png"
-    elif chart == "day":
-        local_date = local_date_for_day_index(utc_offset_hours, week_offset, day_index)
-        day_sleeps = await repo.get_sleeps_overlapping_day(user_id, local_date, utc_offset_hours)
-        chart_bytes = render_day_timeline(day_sleeps, local_date, utc_offset_hours)
-        caption = day_graph_caption(local_date)
-        filename = "day_sleep.png"
     else:
         chart_bytes = render_rhythm_stability_graph(sleeps, goal, utc_offset_hours, week_offset)
         caption = rhythm_graph_caption(week_offset, utc_offset_hours)
@@ -225,24 +218,10 @@ async def graph_callback(
     if action == "chart":
         await callback.answer()
         new_chart = callback_data.chart
-        new_day_index = day_index
-        if new_chart == "day":
-            assert db_user.utc_offset_hours is not None
-            new_day_index = default_day_index(db_user.utc_offset_hours, week_offset)
         await _update_graph_message(
             callback, repo, db_user, state,
             week_offset=week_offset,
             chart=new_chart,
-            day_index=new_day_index,
-        )
-        return
-
-    if action == "pick":
-        await callback.answer()
-        await _update_graph_message(
-            callback, repo, db_user, state,
-            week_offset=week_offset,
-            chart="day",
             day_index=day_index,
         )
         return

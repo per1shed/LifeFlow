@@ -105,7 +105,7 @@ def _sleep_window_minutes(bed: int, wake: int) -> int:
     return 24 * 60 - bed + wake
 
 
-def _nights_to_goal(current_bed: int, goal_bed: int, max_shift: int = 30) -> int:
+def _nights_to_goal(current_bed: int, goal_bed: int, max_shift: int = 15) -> int:
     diff = abs(circular_diff_minutes(current_bed, goal_bed))
     if diff <= max_shift:
         return 1
@@ -124,30 +124,23 @@ def _correction_lines(
     debt: float,
 ) -> list[str]:
     sleep_hours = round(_sleep_window_minutes(advice_bed_min, advice_wake_min) / 60.0, 1)
-    lines = [
-        f"🛏 Сегодня лечь: <b>{advice_bed}</b>",
-        f"⏰ Завтра встать: <b>{advice_wake}</b>",
-        f"💤 ~{sleep_hours:.1f} ч сна — без резких скачков, организм успеет восстановиться",
-    ]
+    lines = [f"План на сегодня: лечь в {advice_bed}, подъём в {advice_wake} (≈{sleep_hours:.1f} ч)"]
 
     at_goal = advice_bed == target_bed and advice_wake == target_wake
     if at_goal:
         if debt >= 1.0:
-            lines.append(f"→ Держитесь {advice_bed} → {advice_wake} 2–3 дня — недосып {debt:.1f} ч уйдёт")
+            lines.append(f"Недосып {debt:.1f} ч обычно уходит за 2–3 дня")
         else:
-            lines.append(f"→ Цель достигнута: {target_bed} → {target_wake}")
+            lines.append("Вы уже на целевом режиме")
     else:
         nights = _nights_to_goal(advice_bed_min, bed_target_min)
         if debt >= 1.0:
             lines.append(
-                f"→ Держитесь {advice_bed} → {advice_wake} — недосып уйдёт за 2–3 дня, "
-                f"к цели {target_bed} → {target_wake} ~{nights} дн."
+                f"Сначала закроем недосып за 2–3 дня, затем выход к цели за ~{nights} дн."
             )
         else:
-            lines.append(
-                f"→ Держитесь {advice_bed} → {advice_wake} ~{nights} дн., "
-                f"затем к цели {target_bed} → {target_wake}"
-            )
+            lines.append(f"При таком темпе выход к цели примерно за ~{nights} дн.")
+        lines.append(f"Целевой режим: {target_bed} → {target_wake}")
 
     return lines
 
@@ -190,17 +183,15 @@ async def build_rhythm_report(
         tracking_start=tracking_start,
     )
 
-    lines = ["🌙 <b>Мой режим</b> (7 дней)", ""]
+    lines = ["🌙 <b>Мой режим</b> (7 дней)"]
 
     if open_sleep:
         bed_local = to_user_local(open_sleep.bed, utc_offset_hours)
         lines.append(f"💤 Сейчас спите с <b>{bed_local.strftime('%H:%M')}</b>")
-        lines.append("")
 
     if not sleeps:
         lines.extend([
             f"🎯 Цель: {target_bed} → {target_wake} ({target_hours:.1f} ч)",
-            "",
             "Пока мало данных — отмечайте «Лёг» и «Проснулся»",
         ])
         return RhythmReport(text="\n".join(lines))
@@ -212,21 +203,20 @@ async def build_rhythm_report(
     stability = _stability_label(bed_dev, wake_dev)
     needs_fix = _needs_correction(debt, bed_dev, wake_dev, advice.source)
 
-    lines.append(f"🎯 Цель: {target_bed} → {target_wake} ({target_hours:.1f} ч)")
+    lines.append(f"Цель: {target_bed} → {target_wake} ({target_hours:.1f} ч)")
     if avg_bed and avg_wake:
-        lines.append(f"Отбой ~{avg_bed} · Подъём ~{avg_wake} · {stability}")
-    lines.append("")
+        lines.append(f"Факт: ~{avg_bed} → ~{avg_wake} · {stability}")
 
-    if debt >= 0.5:
-        lines.append(f"❗️❗️❗️ <b>Недосып:</b> {debt:.1f} ч за неделю")
-    elif not needs_fix:
-        lines.append("✅ <b>Режим в порядке</b>")
-    else:
-        lines.append("✅ <b>Недосыпа нет</b>")
-    lines.append("")
+    source_label = {
+        AdviceSource.GOAL: "по цели",
+        AdviceSource.EVIDENCE: "по правилам",
+        AdviceSource.ML: "по ML",
+    }[advice.source]
+    debt_text = f"недосып {debt:.1f} ч" if debt >= 0.5 else "недосыпа нет"
+    lines.append(f"{debt_text} · совет {source_label}")
 
     if needs_fix:
-        lines.append("⚠️ <b>Стоит поправить</b>")
+        lines.append("⚠️ <b>Коррекция режима</b>")
         lines.extend(_correction_lines(
             advice_bed=advice.bed_label,
             advice_wake=advice.wake_label,
@@ -237,5 +227,7 @@ async def build_rhythm_report(
             bed_target_min=bed_target_min,
             debt=debt,
         ))
+    else:
+        lines.append("✅ Режим в норме")
 
     return RhythmReport(text="\n".join(lines))

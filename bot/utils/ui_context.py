@@ -1,6 +1,7 @@
-from collections.abc import Iterable
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable
 
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
@@ -51,6 +52,26 @@ async def _safe_delete_message(bot, chat_id: int, message_id: int | None) -> Non
         pass
 
 
+async def _retry_telegram_call(
+    fn: Callable[[], Awaitable],
+    *,
+    attempts: int = 3,
+    delay_seconds: float = 0.8,
+):
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return await fn()
+        except TelegramNetworkError as exc:
+            last_error = exc
+            if attempt >= attempts - 1:
+                break
+            await asyncio.sleep(delay_seconds * (attempt + 1))
+    if last_error is not None:
+        raise last_error
+    return await fn()
+
+
 async def _delete_message_ids(
     bot,
     chat_id: int,
@@ -94,7 +115,9 @@ async def replace_tracked_ui(
     data = await state.get_data()
     tracked_id = data.get("ui_message_id")
     await _delete_message_ids(bot, chat_id, [tracked_id, *(extra_delete_ids or [])])
-    sent = await bot.send_message(chat_id, text, reply_markup=markup)
+    sent = await _retry_telegram_call(
+        lambda: bot.send_message(chat_id, text, reply_markup=markup),
+    )
     await track_ui(state, sent.message_id, stage, ui_text=text, **params)
     return sent.message_id
 

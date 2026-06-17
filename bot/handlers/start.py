@@ -25,7 +25,8 @@ async def cmd_start(
     repo: Repository,
     state: FSMContext,
 ) -> None:
-    await state.clear()
+    # Keep tracked UI metadata so duplicate previous message is removed.
+    await state.set_state(None)
     if welcome.user_needs_welcome(db_user):
         await welcome.prompt_welcome_message(message, state)
         return

@@ -17,7 +17,7 @@ from bot.keyboards.keyboards import (
     sleep_score_kb,
     sleep_wake_type_kb,
 )
-from bot.services.reminders import refresh_user_reminders
+from bot.services.reminders import refresh_user_reminders, schedule_morning_brief
 from bot.ml.trainer import train_user_sleep_model
 from bot.states.sleep import SleepManualStates
 from bot.texts import (
@@ -357,6 +357,11 @@ async def sleep_callback(
             utc_offset_hours=db_user.utc_offset_hours,
         )
         await _train_after_sleep(repo, db_user)
+        await schedule_morning_brief(
+            user_id=db_user.id,
+            telegram_id=db_user.telegram_id,
+            wake_at_utc=wake,
+        )
         text = f"{detail}\n\n{MAIN_MENU_TEXT}"
         await state.update_data(
             manual_bed=None,

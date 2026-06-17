@@ -7,6 +7,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyBboxPatch, Patch
 
@@ -41,6 +42,8 @@ _RHYTHM_WAKE = "#8E8CF0"
 _RHYTHM_STABLE_BAND = "#34C759"
 _WEEK_HOURS = 24
 _STABLE_MINUTES = 30
+_WEEK_WINDOW_START_HOUR = 12
+_WEEK_WINDOW_END_HOUR = 39  # 15:00 следующего дня (12 + 27)
 
 
 def local_week_bounds(utc_offset_hours: int, week_offset: int = 0) -> tuple[date, date]:
@@ -309,6 +312,17 @@ def _week_day_labels(days: list[date]) -> list[str]:
     return [f"{WEEKDAY_SHORT[day.weekday()]}\n{day.strftime('%d.%m')}" for day in days]
 
 
+def _week_span_labels(days: list[date]) -> list[str]:
+    labels: list[str] = []
+    for day in days:
+        next_day = day + timedelta(days=1)
+        labels.append(
+            f"{WEEKDAY_SHORT[day.weekday()]}–{WEEKDAY_SHORT[next_day.weekday()]}\n"
+            f"{day.strftime('%d.%m')}–{next_day.strftime('%d.%m')}"
+        )
+    return labels
+
+
 def _add_sleep_capsule(
     ax,
     index: float,
@@ -382,6 +396,183 @@ def _add_sleep_capsule(
         )
 
 
+def _clip_to_week_window(
+    start: datetime,
+    end: datetime,
+    local_day: date,
+    utc_offset_hours: int,
+) -> tuple[datetime, datetime] | None:
+    tz = user_timezone(utc_offset_hours)
+    window_start = datetime.combine(local_day, time(hour=_WEEK_WINDOW_START_HOUR), tzinfo=tz)
+    window_end = window_start + timedelta(hours=_WEEK_WINDOW_END_HOUR - _WEEK_WINDOW_START_HOUR)
+    clip_start = max(start.astimezone(tz), window_start)
+    clip_end = min(end.astimezone(tz), window_end)
+    if clip_start >= clip_end:
+        return None
+    return clip_start, clip_end
+
+
+def _week_hours_from_start(
+    dt_start: datetime,
+    dt_end: datetime,
+    local_day: date,
+    utc_offset_hours: int,
+) -> tuple[float, float]:
+    tz = user_timezone(utc_offset_hours)
+    window_start = datetime.combine(local_day, time(hour=_WEEK_WINDOW_START_HOUR), tzinfo=tz)
+    start_h = _WEEK_WINDOW_START_HOUR + (dt_start - window_start).total_seconds() / 3600
+    end_h = _WEEK_WINDOW_START_HOUR + (dt_end - window_start).total_seconds() / 3600
+    return float(start_h), float(end_h)
+
+
+def _add_horizontal_sleep_capsule(
+    ax,
+    row_y: float,
+    start_x: float,
+    end_x: float,
+    *,
+    start_label: str,
+    end_label: str,
+) -> None:
+    width = end_x - start_x
+    if width <= 0:
+        return
+
+    bar_h = 0.74
+    capsule = FancyBboxPatch(
+        (start_x, row_y - bar_h / 2),
+        width,
+        bar_h,
+        boxstyle="round,pad=0,rounding_size=0.36",
+        linewidth=1.5,
+        edgecolor=_WEEK_SLEEP_BORDER,
+        facecolor=_WEEK_SLEEP,
+        alpha=0.32,
+        zorder=3,
+    )
+    ax.add_patch(capsule)
+
+    duration_h = width
+    duration_text = f"{int(duration_h):d}ч {int(round((duration_h % 1) * 60)):02d}м"
+    ax.text(
+        start_x + width / 2,
+        row_y,
+        duration_text,
+        ha="center",
+        va="center",
+        fontsize=18,
+        color=_TEXT,
+        zorder=4,
+    )
+    ax.text(
+        start_x + 0.4,
+        row_y,
+        start_label,
+        ha="left",
+        va="center",
+        fontsize=11,
+        color=_TEXT,
+        zorder=4,
+    )
+    ax.text(
+        end_x - 0.4,
+        row_y,
+        end_label,
+        ha="right",
+        va="center",
+        fontsize=11,
+        color=_TEXT,
+        zorder=4,
+    )
+
+
+def _add_goal_outline(ax, row_y: float, start_x: float, end_x: float) -> None:
+    width = end_x - start_x
+    if width <= 0:
+        return
+    outline = FancyBboxPatch(
+        (start_x, row_y - 0.4),
+        width,
+        0.8,
+        boxstyle="round,pad=0,rounding_size=0.24",
+        linewidth=1.6,
+        edgecolor="#C7C7CC",
+        facecolor="none",
+        alpha=0.9,
+        zorder=2,
+    )
+    ax.add_patch(outline)
+
+
+def _goal_window_for_row(day: date, goal: SleepGoal, utc_offset_hours: int) -> tuple[float, float]:
+    tz = user_timezone(utc_offset_hours)
+    goal_start = datetime.combine(
+        day,
+        time(hour=goal.target_bed_hour, minute=goal.target_bed_minute),
+        tzinfo=tz,
+    )
+    if goal.target_bed_hour < _WEEK_WINDOW_START_HOUR:
+        goal_start += timedelta(days=1)
+
+    goal_end = datetime.combine(
+        day,
+        time(hour=goal.target_wake_hour, minute=goal.target_wake_minute),
+        tzinfo=tz,
+    )
+    if goal.target_wake_hour < _WEEK_WINDOW_START_HOUR or goal_end <= goal_start:
+        goal_end += timedelta(days=1)
+
+    return _week_hours_from_start(goal_start, goal_end, day, utc_offset_hours)
+
+
+def _target_sleep_interval(goal: SleepGoal) -> tuple[float, float]:
+    bed_min = goal.target_bed_hour * 60 + goal.target_bed_minute
+    wake_min = goal.target_wake_hour * 60 + goal.target_wake_minute
+    start_x = _to_extended_hour(bed_min, pivot_hour=_WEEK_WINDOW_START_HOUR)
+    end_x = _to_extended_hour(wake_min, pivot_hour=_WEEK_WINDOW_START_HOUR)
+    if end_x <= start_x:
+        end_x += 24.0
+    return start_x, end_x
+
+
+def _move_toward(current: float, target: float, max_step_hours: float = 0.5) -> float:
+    diff = target - current
+    if abs(diff) <= max_step_hours:
+        return target
+    return current + max_step_hours if diff > 0 else current - max_step_hours
+
+
+def _correction_window_by_day(
+    days: list[date],
+    day_segments: dict[int, list[tuple[float, float, str, str]]],
+    goal: SleepGoal,
+) -> dict[int, tuple[float, float]]:
+    target_start, target_end = _target_sleep_interval(goal)
+    target_duration = target_end - target_start
+    correction: dict[int, tuple[float, float]] = {}
+    planned_start = target_start
+
+    for idx, _ in enumerate(days):
+        row_segments = day_segments[idx]
+        if row_segments:
+            # Use the main (longest) actual sleep block as current baseline.
+            main_start, main_end, _, _ = max(
+                row_segments,
+                key=lambda seg: seg[1] - seg[0],
+            )
+            baseline_start = main_start
+            if idx in correction:
+                baseline_start = correction[idx][0]
+            planned_start = _move_toward(baseline_start, target_start, max_step_hours=0.5)
+        else:
+            planned_start = _move_toward(planned_start, target_start, max_step_hours=0.5)
+
+        planned_end = planned_start + target_duration
+        correction[idx] = (planned_start, planned_end)
+
+    return correction
+
+
 def render_week_sleep_graph(
     sleeps: list[SleepLog],
     utc_offset_hours: int,
@@ -390,91 +581,138 @@ def render_week_sleep_graph(
 ) -> io.BytesIO:
     week_start, week_end = local_week_bounds(utc_offset_hours, week_offset)
     days = [week_start + timedelta(days=i) for i in range(7)]
-    day_segments: dict[int, list[tuple[float, float]]] = {index: [] for index in range(7)}
+    day_segments: dict[int, list[tuple[float, float, str, str]]] = {index: [] for index in range(7)}
 
     for sleep in sleeps:
         if sleep.wake is None:
             continue
         for index, day in enumerate(days):
-            segment = _clip_to_local_day(sleep.bed, sleep.wake, day, utc_offset_hours)
+            segment = _clip_to_week_window(sleep.bed, sleep.wake, day, utc_offset_hours)
             if segment is None:
                 continue
-            day_segments[index].append(segment)
+            clip_start, clip_end = segment
+            start_h, end_h = _week_hours_from_start(clip_start, clip_end, day, utc_offset_hours)
+            day_segments[index].append((
+                start_h,
+                end_h,
+                clip_start.strftime("%H:%M"),
+                clip_end.strftime("%H:%M"),
+            ))
 
     has_data = any(day_segments[index] for index in range(7))
 
-    fig, ax = plt.subplots(figsize=(10, 8.2), facecolor=_BG)
+    fig, ax = plt.subplots(figsize=(15.6, 8.2), facecolor=_BG)
     ax.set_facecolor(_BG)
-
-    ax.axhspan(22, _WEEK_HOURS, color="#ECEAFB", zorder=0)
-    ax.axhspan(0, 7, color="#ECEAFB", zorder=0)
 
     for index in range(7):
         if index % 2 == 0:
-            ax.axvspan(index - 0.5, index + 0.5, color=_WEEK_COLUMN_ALT, zorder=0)
+            ax.axhspan(index - 0.5, index + 0.5, color=_WEEK_COLUMN_ALT, alpha=0.55, zorder=0)
 
+    target_start_x = target_end_x = None
+    correction_windows: dict[int, tuple[float, float]] = {}
     if goal is not None:
-        _draw_goal_band(ax, goal)
+        target_start_x, target_end_x = _target_sleep_interval(goal)
+        ax.axvspan(target_start_x, target_end_x, color="#DCDCE2", alpha=0.24, zorder=0)
+        ax.axvline(target_start_x, color=_WEEK_GOAL_LINE, linestyle=(0, (5, 4)), linewidth=1.2, zorder=1)
+        ax.axvline(target_end_x, color=_WEEK_GOAL_LINE, linestyle=(0, (5, 4)), linewidth=1.2, zorder=1)
+        correction_windows = _correction_window_by_day(days, day_segments, goal)
 
     if has_data:
         for index in range(7):
-            for start_h, end_h in day_segments[index]:
-                _add_sleep_capsule(
+            row_y = index
+            if goal is not None and index in correction_windows:
+                corr_start, corr_end = correction_windows[index]
+                _add_goal_outline(ax, row_y, corr_start, corr_end)
+            for start_h, end_h, start_label, end_label in day_segments[index]:
+                _add_horizontal_sleep_capsule(
                     ax,
-                    index,
+                    row_y,
                     start_h,
                     end_h,
-                    start_label=_format_hour_minute(start_h),
-                    end_label=_format_hour_minute(end_h),
+                    start_label=start_label,
+                    end_label=end_label,
                 )
     else:
         _draw_empty_state(ax, "Нет записей за эту неделю\nОтмечайте «Лёг» и «Проснулся»")
 
-    ax.set_xticks(range(7))
-    ax.set_xticklabels(_week_day_labels(days), color=_TEXT, fontsize=10)
-    ax.set_xlim(-0.6, 6.95)
-    ax.set_ylim(-0.8, _WEEK_HOURS + 0.8)
-    hour_ticks = [0, 6, 12, 18, 24]
-    ax.set_yticks(hour_ticks)
-    ax.set_yticklabels(
-        [_week_hour_tick_label(h) for h in hour_ticks],
-        color=_TEXT_MUTED,
-        fontsize=10,
-    )
+    hour_ticks = list(range(_WEEK_WINDOW_START_HOUR, _WEEK_WINDOW_END_HOUR + 1, 3))
+    hour_labels = [f"{(hour % 24):02d}:00" for hour in hour_ticks]
+    ax.set_xticks(hour_ticks)
+    ax.set_xticklabels(hour_labels, color=_TEXT, fontsize=10)
+    ax.xaxis.tick_top()
+    ax.tick_params(axis="x", pad=6)
+    ax.set_xlim(_WEEK_WINDOW_START_HOUR - 0.1, _WEEK_WINDOW_END_HOUR + 0.35)
+    ax.set_ylim(-1.2, 6.6)
+    ax.invert_yaxis()
+    ax.set_yticks(range(7))
+    ax.set_yticklabels(_week_span_labels(days), color=_TEXT, fontsize=10)
     ax.set_title(
         f"Режим сна · {week_start.strftime('%d.%m')} – {week_end.strftime('%d.%m')}",
         color=_TEXT,
         fontsize=15,
         fontweight="600",
-        pad=16,
+        pad=24,
+    )
+    midnight_x = _WEEK_WINDOW_START_HOUR + 12
+    ax.axvline(midnight_x, color="#D1D1D6", linewidth=1.1, linestyle=(0, (3, 3)), zorder=1)
+    ax.text(
+        midnight_x - 0.25,
+        -0.8,
+        "предыдущий день",
+        ha="right",
+        va="center",
+        fontsize=9,
+        color=_TEXT_MUTED,
+        zorder=5,
     )
     ax.text(
-        0.0,
-        1.02,
-        "Снизу — 00:00 · сверху — 24:00 · блоки по локальному календарному дню",
-        transform=ax.transAxes,
+        _WEEK_WINDOW_START_HOUR + 12.25,
+        -0.8,
+        "следующий день",
         ha="left",
+        va="center",
         fontsize=9,
         color=_TEXT_MUTED,
     )
-    ax.set_ylabel("Локальное время", color=_TEXT_MUTED, fontsize=11)
+    ax.text(
+        0.5,
+        1.1,
+        "Горизонтальная шкала: 12:00 → 15:00 следующего дня",
+        transform=ax.transAxes,
+        ha="center",
+        fontsize=9,
+        color=_TEXT_MUTED,
+    )
+    if target_start_x is not None and target_end_x is not None and goal is not None:
+        ax.text(
+            target_end_x,
+            -1.03,
+            f"Целевой интервал: {goal.target_bed_hour:02d}:{goal.target_bed_minute:02d}"
+            f"–{goal.target_wake_hour:02d}:{goal.target_wake_minute:02d}",
+            ha="right",
+            va="center",
+            fontsize=9,
+            color=_TEXT_MUTED,
+        )
+    ax.set_ylabel("Пары дней", color=_TEXT_MUTED, fontsize=11)
     _style_clean_axes(ax)
-    ax.tick_params(axis="y", colors=_TEXT_MUTED, labelsize=10)
-    ax.grid(True, axis="y", color=_GRID, linewidth=0.7, alpha=0.85)
+    ax.tick_params(axis="y", colors=_TEXT_MUTED, labelsize=10, pad=8)
+    ax.grid(True, axis="x", color=_GRID, linewidth=0.8, alpha=0.9)
     ax.set_axisbelow(True)
     ax.legend(
         handles=[
             Patch(facecolor=_WEEK_SLEEP, edgecolor=_WEEK_SLEEP_BORDER, alpha=0.35, label="Ваш сон"),
-            Line2D([0], [0], color=_WEEK_GOAL_LINE, linestyle=(0, (5, 4)), linewidth=1.5, label="Цель"),
+            Line2D([0], [0], color=_WEEK_GOAL_LINE, linestyle=(0, (5, 4)), linewidth=1.7, label="Целевой интервал"),
+            Line2D([0], [0], color="#C7C7CC", linewidth=1.7, label="План коррекции"),
         ],
-        loc="upper center",
-        bbox_to_anchor=(0.5, -0.06),
-        ncol=2,
+        loc="lower right",
+        bbox_to_anchor=(1.0, -0.1),
+        ncol=3,
         frameon=False,
-        fontsize=10,
+        fontsize=9,
     )
     fig.tight_layout()
-    fig.subplots_adjust(bottom=0.14, top=0.90)
+    fig.subplots_adjust(left=0.12, right=0.995, bottom=0.12, top=0.85)
 
     buffer = io.BytesIO()
     fig.savefig(buffer, format="png", dpi=150, facecolor=_BG)
@@ -597,6 +835,63 @@ def _circular_diff_minutes(actual: int, target: int) -> int:
     return diff
 
 
+def _to_extended_hour(total_minutes: int, *, pivot_hour: int = 21) -> float:
+    hour = (total_minutes % (24 * 60)) / 60.0
+    if hour < pivot_hour:
+        hour += 24.0
+    return hour
+
+
+def _score_ease_per_day(
+    sleeps: list[SleepLog],
+    week_start: date,
+    week_end: date,
+    utc_offset_hours: int,
+) -> tuple[list[float], list[float]]:
+    latest_by_day: dict[date, SleepLog] = {}
+    tz = user_timezone(utc_offset_hours)
+    week_start_dt = datetime.combine(week_start, time.min, tzinfo=tz)
+    week_end_dt = datetime.combine(week_end + timedelta(days=1), time.min, tzinfo=tz)
+    for sleep in sleeps:
+        if sleep.wake is None:
+            continue
+        bed_local = sleep.bed.astimezone(tz)
+        local_wake = to_user_local(sleep.wake, utc_offset_hours)
+        # Include any sleep overlapping current week window, even if wake spills to next week day.
+        if bed_local >= week_end_dt or local_wake <= week_start_dt:
+            continue
+        wake_day = local_wake.date()
+        if wake_day < week_start:
+            wake_day = week_start
+        elif wake_day > week_end:
+            wake_day = week_end
+        existing = latest_by_day.get(wake_day)
+        if existing is None or (existing.wake is not None and sleep.wake > existing.wake):
+            latest_by_day[wake_day] = sleep
+
+    ease_map = {"easy": 9.0, "neutral": 6.0, "hard": 3.0}
+    score_values: list[float] = []
+    ease_values: list[float] = []
+    for i in range(7):
+        day = week_start + timedelta(days=i)
+        record = latest_by_day.get(day)
+        score_values.append(float(record.score) if record and record.score is not None else 0.0)
+        ease_values.append(ease_map.get(record.fall_asleep or "", 0.0) if record else 0.0)
+    return score_values, ease_values
+
+
+def _density_curve(values: list[float], x: np.ndarray, sigma: float = 0.9) -> np.ndarray:
+    if not values:
+        return np.zeros_like(x)
+    y = np.zeros_like(x)
+    for value in values:
+        y += np.exp(-0.5 * ((x - value) / sigma) ** 2)
+    max_y = float(y.max())
+    if max_y <= 1e-9:
+        return np.zeros_like(x)
+    return y / max_y
+
+
 def render_rhythm_stability_graph(
     sleeps: list[SleepLog],
     goal: SleepGoal,
@@ -605,146 +900,156 @@ def render_rhythm_stability_graph(
 ) -> io.BytesIO:
     week_start, week_end = local_week_bounds(utc_offset_hours, week_offset)
     days = [week_start + timedelta(days=i) for i in range(7)]
-    bed_target = goal.target_bed_hour * 60 + goal.target_bed_minute
-    wake_target = goal.target_wake_hour * 60 + goal.target_wake_minute
+    score_values, ease_values = _score_ease_per_day(sleeps, week_start, week_end, utc_offset_hours)
 
-    bed_dev = [0.0] * 7
-    wake_dev = [0.0] * 7
-
+    bed_values: list[float] = []
+    wake_values: list[float] = []
+    natural_scores: list[float] = []
+    alarm_scores: list[float] = []
+    tz = user_timezone(utc_offset_hours)
+    week_start_dt = datetime.combine(week_start, time.min, tzinfo=tz)
+    week_end_dt = datetime.combine(week_end + timedelta(days=1), time.min, tzinfo=tz)
     for sleep in sleeps:
         if sleep.wake is None:
             continue
-        wake_day = to_user_local(sleep.wake, utc_offset_hours).date()
-        if wake_day < week_start or wake_day > week_end:
-            continue
-        idx = (wake_day - week_start).days
-        bed_local = to_user_local(sleep.bed, utc_offset_hours)
+        bed_local = sleep.bed.astimezone(tz)
         wake_local = to_user_local(sleep.wake, utc_offset_hours)
-        bed_dev[idx] = abs(_circular_diff_minutes(bed_local.hour * 60 + bed_local.minute, bed_target))
-        wake_dev[idx] = abs(_circular_diff_minutes(wake_local.hour * 60 + wake_local.minute, wake_target))
+        if bed_local >= week_end_dt or wake_local <= week_start_dt:
+            continue
+        bed_minutes = bed_local.hour * 60 + bed_local.minute
+        wake_minutes = wake_local.hour * 60 + wake_local.minute
+        bed_values.append(_to_extended_hour(bed_minutes))
+        wake_values.append(_to_extended_hour(wake_minutes))
+        if sleep.score is not None:
+            if sleep.wake_type == "natural":
+                natural_scores.append(float(sleep.score))
+            elif sleep.wake_type == "alarm":
+                alarm_scores.append(float(sleep.score))
 
-    has_data = any(bed_dev) or any(wake_dev)
-    max_dev = max([*bed_dev, *wake_dev, _STABLE_MINUTES + 1])
-
-    fig, ax = plt.subplots(figsize=(10, 5.4), facecolor=_BG)
-    ax.set_facecolor(_BG)
-
-    for index in range(7):
-        if index % 2 == 0:
-            ax.axvspan(index - 0.5, index + 0.5, color=_WEEK_COLUMN_ALT, zorder=0)
-
-    ax.axhspan(
-        0,
-        _STABLE_MINUTES,
-        color=_RHYTHM_STABLE_BAND,
-        alpha=0.08,
-        zorder=0,
+    fig, (ax_top, ax_mid, ax_bottom) = plt.subplots(
+        3,
+        1,
+        figsize=(11.4, 8.4),
+        facecolor=_BG,
+        gridspec_kw={"height_ratios": [1.3, 1.5, 1.4], "hspace": 0.36},
     )
-    ax.axhline(_STABLE_MINUTES, color=_RHYTHM_STABLE_BAND, linestyle=(0, (4, 4)), linewidth=1, alpha=0.45, zorder=1)
-    ax.text(
-        6.75,
-        _STABLE_MINUTES,
-        f"стабильно до {_STABLE_MINUTES} мин",
-        fontsize=8,
-        color=_TEXT_MUTED,
-        va="bottom",
+    for ax in (ax_top, ax_mid, ax_bottom):
+        ax.set_facecolor(_BG)
+
+    # 1) Качество и простота засыпания
+    y = np.arange(7)
+    ax_top.barh(y, ease_values, color="#F4C430", alpha=0.85, edgecolor="#E0B31B", height=0.72, zorder=1)
+    ax_top.barh(y, score_values, color=_RHYTHM_BED, alpha=0.72, edgecolor=_WEEK_SLEEP_BORDER, height=0.58, zorder=2)
+    for idx, (score, ease) in enumerate(zip(score_values, ease_values)):
+        if score > 0:
+            ax_top.text(score - 0.12, idx, f"{int(score)}", ha="right", va="center", fontsize=10, color="white", zorder=3)
+        if ease > 0:
+            ax_top.text(ease + 0.12, idx, f"{int(ease)}", ha="left", va="center", fontsize=10, color=_TEXT, zorder=3)
+    ax_top.set_yticks(y)
+    ax_top.set_yticklabels([WEEKDAY_SHORT[d.weekday()] for d in days], fontsize=10, color=_TEXT)
+    ax_top.invert_yaxis()
+    ax_top.set_xlim(0, 10.8)
+    ax_top.set_xticks(range(1, 11))
+    ax_top.set_xticklabels([])
+    ax_top.grid(True, axis="x", color=_GRID, linewidth=0.7, alpha=0.85)
+    ax_top.set_title("Качество и простота засыпания (1–10)", loc="left", fontsize=12, color=_TEXT, pad=2, fontweight="600")
+    ax_top.text(10.8, -0.5, "Простота засыпания", ha="right", va="center", fontsize=9, color=_TEXT_MUTED)
+    ax_top.set_ylabel("Качество\nи простота\nзасыпания", color=_TEXT, fontsize=10)
+    _style_clean_axes(ax_top)
+
+    # 2) Стабилизация режима vs цель (области)
+    x = np.linspace(21, 33, 360)
+    bed_density = _density_curve(bed_values, x, sigma=0.85)
+    wake_density = _density_curve(wake_values, x, sigma=0.95)
+    ax_mid.fill_between(x, 0, wake_density, color="#B7B7BD", alpha=0.35, zorder=1)
+    ax_mid.fill_between(x, 0, bed_density, color=_RHYTHM_BED, alpha=0.28, zorder=2)
+    ax_mid.plot(x, wake_density, color="#A8A8AE", linewidth=1.2, alpha=0.65, zorder=3)
+    ax_mid.plot(x, bed_density, color=_WEEK_SLEEP_BORDER, linewidth=1.2, alpha=0.65, zorder=4)
+
+    goal_bed = _to_extended_hour(goal.target_bed_hour * 60 + goal.target_bed_minute)
+    goal_wake = _to_extended_hour(goal.target_wake_hour * 60 + goal.target_wake_minute)
+    if goal_wake <= goal_bed:
+        goal_wake += 24
+    ax_mid.axvspan(goal_bed, goal_wake, color="#DCDCE2", alpha=0.35, zorder=0)
+    ax_mid.axhline(0.88, color="#6C6C70", linestyle=(0, (5, 4)), linewidth=1.1, zorder=5)
+    ax_mid.text(
+        32.9,
+        0.92,
+        f"Целевой интервал ({goal.target_bed_hour:02d}:{goal.target_bed_minute:02d}–"
+        f"{goal.target_wake_hour:02d}:{goal.target_wake_minute:02d})",
         ha="right",
-        clip_on=True,
+        va="bottom",
+        fontsize=9,
+        color=_TEXT,
     )
+    ax_mid.set_xlim(21, 33)
+    ax_mid.set_ylim(0, 1.1)
+    ax_mid.set_yticks([])
+    ax_mid.set_xticks([21, 23, 24, 27, 31, 33])
+    ax_mid.set_xticklabels(["21:00", "23:00", "00:00", "03:00", "07:00", "09:00"], color=_TEXT, fontsize=10)
+    ax_mid.grid(True, axis="x", color=_GRID, linewidth=0.7, alpha=0.85)
+    ax_mid.set_title("Стабилизация режима vs. Цель", loc="left", fontsize=12, color=_TEXT, pad=8, fontweight="600")
+    ax_mid.set_ylabel("Стабильность\nрежима цель", color=_TEXT, fontsize=10)
+    _style_clean_axes(ax_mid)
 
-    width = 0.34
-    x = list(range(7))
-    if has_data:
-        ax.bar(
-            [i - width / 2 for i in x],
-            bed_dev,
-            width=width,
-            color=_RHYTHM_BED,
-            alpha=0.55,
-            edgecolor=_RHYTHM_BED,
-            linewidth=0.8,
-            label="Отбой",
-            zorder=2,
+    # 3) Сравнение по типу пробуждения
+    groups = [("Самостоятельно", natural_scores), ("Будильник", alarm_scores)]
+    positions = np.arange(len(groups))
+    avg_vals = [round(sum(vals) / len(vals), 1) if vals else 0.0 for _, vals in groups]
+    colors = [_RHYTHM_BED, "#F4C430"]
+    ax_bottom.bar(
+        positions,
+        avg_vals,
+        width=0.48,
+        color=colors,
+        edgecolor=[_WEEK_SLEEP_BORDER, "#D9AE20"],
+        alpha=0.75,
+        zorder=2,
+    )
+    rng = np.random.default_rng(7)
+    for idx, (_, vals) in enumerate(groups):
+        if not vals:
+            continue
+        jitter = rng.normal(0, 0.045, size=len(vals))
+        ax_bottom.scatter(
+            np.full(len(vals), positions[idx]) + jitter,
+            vals,
+            s=34,
+            color="#FFFFFF",
+            edgecolors=_WEEK_SLEEP_BORDER if idx == 0 else "#D9AE20",
+            linewidths=1.0,
+            zorder=3,
+            alpha=0.9,
         )
-        ax.bar(
-            [i + width / 2 for i in x],
-            wake_dev,
-            width=width,
-            color=_RHYTHM_WAKE,
-            alpha=0.75,
-            edgecolor=_RHYTHM_WAKE,
-            linewidth=0.8,
-            label="Подъём",
-            zorder=2,
+        ax_bottom.text(
+            positions[idx],
+            min(10.3, avg_vals[idx] + 0.45),
+            f"{avg_vals[idx]:.1f} · n={len(vals)}",
+            ha="center",
+            va="bottom",
+            fontsize=9,
+            color=_TEXT,
         )
-        for index in range(7):
-            label_offset = max(max_dev * 0.025, 1.2)
-            if bed_dev[index] > 0:
-                ax.text(
-                    index - width / 2,
-                    bed_dev[index] + label_offset,
-                    f"{int(bed_dev[index])}",
-                    ha="center",
-                    va="bottom",
-                    fontsize=8,
-                    color=_RHYTHM_BED,
-                    fontweight="600",
-                    clip_on=True,
-                )
-            if wake_dev[index] > 0:
-                ax.text(
-                    index + width / 2,
-                    wake_dev[index] + label_offset,
-                    f"{int(wake_dev[index])}",
-                    ha="center",
-                    va="bottom",
-                    fontsize=8,
-                    color=_RHYTHM_WAKE,
-                    fontweight="600",
-                    clip_on=True,
-                )
-    else:
-        _draw_empty_state(ax, "Нет данных за эту неделю\nОтметьте сон, чтобы видеть стабильность")
+    ax_bottom.set_xlim(-0.4, len(groups) - 0.6 + 0.8)
+    ax_bottom.set_ylim(1, 10)
+    ax_bottom.set_xticks(positions)
+    ax_bottom.set_xticklabels([label for label, _ in groups], fontsize=11, color=_TEXT)
+    ax_bottom.set_yticks(range(1, 11))
+    ax_bottom.set_yticklabels([str(i) for i in range(1, 11)], fontsize=10, color=_TEXT_MUTED)
+    ax_bottom.grid(True, axis="y", color=_GRID, linewidth=0.7, alpha=0.85)
+    ax_bottom.set_title("Сравнение по типу пробуждения", loc="left", fontsize=12, color=_TEXT, pad=8, fontweight="600")
+    ax_bottom.set_ylabel("Оценка", color=_TEXT, fontsize=10)
+    _style_clean_axes(ax_bottom)
 
-    ax.set_xticks(x)
-    ax.set_xticklabels(_week_day_labels(days), color=_TEXT, fontsize=10)
-    ax.set_xlim(-0.6, 6.6)
-    ax.set_ylim(0, max(max_dev * 1.15, _STABLE_MINUTES + 10))
-    ax.set_title(
-        f"Стабильность · {week_start.strftime('%d.%m')} – {week_end.strftime('%d.%m')}",
+    fig.suptitle(
+        f"Качество сна · {week_start.strftime('%d.%m')} – {week_end.strftime('%d.%m')}",
         color=_TEXT,
         fontsize=15,
         fontweight="600",
-        pad=16,
-    )
-    ax.text(
-        0.0,
-        1.02,
-        "Чем ниже столбец — тем ближе к вашей цели",
-        transform=ax.transAxes,
-        ha="left",
-        fontsize=9,
-        color=_TEXT_MUTED,
-    )
-    ax.set_ylabel("Минут от цели", color=_TEXT_MUTED, fontsize=11)
-    _style_clean_axes(ax)
-    ax.tick_params(axis="y", colors=_TEXT_MUTED, labelsize=10)
-    ax.grid(True, axis="y", color=_GRID, linewidth=0.7, alpha=0.85)
-    ax.set_axisbelow(True)
-    ax.legend(
-        handles=[
-            Patch(facecolor=_RHYTHM_BED, edgecolor=_RHYTHM_BED, alpha=0.55, label="Отбой"),
-            Patch(facecolor=_RHYTHM_WAKE, edgecolor=_RHYTHM_WAKE, alpha=0.75, label="Подъём"),
-            Patch(facecolor=_RHYTHM_STABLE_BAND, edgecolor=_RHYTHM_STABLE_BAND, alpha=0.2, label="Зона стабильности"),
-        ],
-        loc="upper center",
-        bbox_to_anchor=(0.5, -0.06),
-        ncol=3,
-        frameon=False,
-        fontsize=9,
+        y=0.99,
     )
     fig.tight_layout()
-    fig.subplots_adjust(bottom=0.16, top=0.88)
+    fig.subplots_adjust(top=0.92)
 
     buffer = io.BytesIO()
     fig.savefig(buffer, format="png", dpi=150, facecolor=_BG)

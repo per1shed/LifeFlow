@@ -36,7 +36,14 @@
     "min_debt_hours_for_adjustment": 1.0
   },
   "circadian": {
-    "max_daily_bed_shift_minutes": 30,
+    "max_daily_bed_shift_advance_minutes": 15,
+    "max_daily_bed_shift_delay_minutes": 30,
+    "min_awake_hours_before_bed_min": 10,
+    "min_awake_hours_before_bed_max": 14,
+    "short_sleep_relax_threshold_hours": 6.0,
+    "short_sleep_relax_hours": 2.0,
+    "debt_relax_threshold_hours": 2.0,
+    "debt_relax_hours": 1.5,
     "max_weekend_wake_shift_minutes": 45,
     "social_jet_lag_limit_minutes": 60
   },

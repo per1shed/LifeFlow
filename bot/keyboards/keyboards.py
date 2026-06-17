@@ -1,10 +1,6 @@
-from datetime import datetime, timedelta
-
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-
-from bot.utils.sleep_graph import WEEKDAY_SHORT, local_week_bounds
 
 BTN_STYLE_PRIMARY = "primary"
 BTN_STYLE_DANGER = "danger"
@@ -25,10 +21,10 @@ class NavCallback(CallbackData, prefix="n"):
 
 
 class GraphCallback(CallbackData, prefix="g"):
-    action: str  # dismiss | prev | next | chart | pick
+    action: str  # dismiss | prev | next | chart
     week_offset: int = 0
     day_index: int = 0
-    chart: str = "week"  # week | day | rhythm
+    chart: str = "week"  # week | rhythm
 
 
 class WelcomeCallback(CallbackData, prefix="w"):
@@ -54,7 +50,7 @@ class SleepCallback(CallbackData, prefix="s"):
 
 
 class ReminderCallback(CallbackData, prefix="r"):
-    action: str  # dismiss
+    action: str  # dismiss | morning_dismiss
 
 
 def reminder_dismiss_kb() -> InlineKeyboardMarkup:
@@ -63,6 +59,16 @@ def reminder_dismiss_kb() -> InlineKeyboardMarkup:
         text="Понятно",
         callback_data=ReminderCallback(action="dismiss").pack(),
         style=BTN_STYLE_PRIMARY,
+    )
+    return builder.as_markup()
+
+
+def morning_brief_dismiss_kb() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="Спасибо за информацию",
+        callback_data=ReminderCallback(action="morning_dismiss").pack(),
+        style=BTN_STYLE_SUCCESS,
     )
     return builder.as_markup()
 
@@ -279,7 +285,7 @@ def graph_kb(
     utc_offset_hours: int,
 ) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    for key, label in (("week", "Неделя"), ("day", "День"), ("rhythm", "Стабильность")):
+    for key, label in (("week", "Неделя"), ("rhythm", "Стабильность")):
         text = f"· {label} ·" if chart == key else label
         builder.button(
             text=text,
@@ -291,23 +297,6 @@ def graph_kb(
             ).pack(),
             style=BTN_STYLE_PRIMARY,
         )
-
-    if chart == "day":
-        week_start, _ = local_week_bounds(utc_offset_hours, week_offset)
-        for index in range(7):
-            day = week_start + timedelta(days=index)
-            short = WEEKDAY_SHORT[day.weekday()]
-            label = f"· {short} {day.day:02d} ·" if index == day_index else f"{short} {day.day:02d}"
-            builder.button(
-                text=label,
-                callback_data=GraphCallback(
-                    action="pick",
-                    week_offset=week_offset,
-                    day_index=index,
-                    chart="day",
-                ).pack(),
-                style=BTN_STYLE_PRIMARY,
-            )
 
     builder.button(
         text="← Предыдущая неделя",
@@ -341,13 +330,8 @@ def graph_kb(
         style=BTN_STYLE_PRIMARY,
     )
 
-    if chart == "day":
-        if week_offset < 0:
-            builder.adjust(3, 7, 2, 1)
-        else:
-            builder.adjust(3, 7, 1, 1)
-    elif week_offset < 0:
-        builder.adjust(3, 2, 1)
+    if week_offset < 0:
+        builder.adjust(2, 2, 1)
     else:
-        builder.adjust(3, 1, 1)
+        builder.adjust(2, 1, 1)
     return builder.as_markup()

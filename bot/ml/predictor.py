@@ -17,6 +17,8 @@ from bot.ml.constants import (
 from bot.ml.evidence import compute_evidence_schedule
 from bot.ml.features import (
     build_features_for_context,
+    circular_diff_minutes,
+    local_minutes,
     minutes_since_midnight,
     minutes_to_label,
     round_minutes,
@@ -83,6 +85,27 @@ def _schedule_unstable(features) -> bool:
     return features.bed_std_min > 45 or features.wake_std_min > 45
 
 
+def _last_night_far_from_goal(
+    history,
+    goal: SleepGoal,
+    utc_offset_hours: int,
+    threshold_minutes: int = 45,
+) -> bool:
+    if not history:
+        return False
+    last = next((sleep for sleep in reversed(history) if sleep.wake is not None), None)
+    if last is None:
+        return False
+    goal_bed = minutes_since_midnight(goal.target_bed_hour, goal.target_bed_minute)
+    goal_wake = minutes_since_midnight(goal.target_wake_hour, goal.target_wake_minute)
+    last_bed = local_minutes(last.bed, utc_offset_hours)
+    last_wake = local_minutes(last.wake, utc_offset_hours)
+    return (
+        abs(circular_diff_minutes(last_bed, goal_bed)) > threshold_minutes
+        or abs(circular_diff_minutes(last_wake, goal_wake)) > threshold_minutes
+    )
+
+
 async def get_sleep_schedule_advice(
     repo: Repository,
     user_id: int,
@@ -117,7 +140,11 @@ async def get_sleep_schedule_advice(
         tracking_start=tracking_start,
     )
 
-    if debt < DEBT_ML_THRESHOLD_HOURS and not _schedule_unstable(features):
+    if (
+        debt < DEBT_ML_THRESHOLD_HOURS
+        and not _schedule_unstable(features)
+        and not _last_night_far_from_goal(history, goal, utc_offset_hours)
+    ):
         return SleepScheduleAdvice(
             bed_minutes=goal_bed,
             wake_minutes=goal_wake,

@@ -261,6 +261,29 @@ class Repository:
         )
         return [self._sleep_from_row(row) for row in rows]
 
+    async def get_completed_sleeps_overlapping_interval(
+        self,
+        user_id: int,
+        since: datetime,
+        until: datetime,
+    ) -> list[SleepLog]:
+        rows = await self._pool.fetch(
+            f"""
+            SELECT {_SLEEP_COLUMNS}
+            FROM sleep_logs
+            WHERE user_id = $1
+              AND is_open = FALSE
+              AND wake IS NOT NULL
+              AND bed < $3
+              AND wake > $2
+            ORDER BY bed ASC
+            """,
+            user_id,
+            since,
+            until,
+        )
+        return [self._sleep_from_row(row) for row in rows]
+
     async def get_sleeps_overlapping_day(
         self,
         user_id: int,

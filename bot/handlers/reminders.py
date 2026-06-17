@@ -12,7 +12,7 @@ async def reminder_callback(
     callback: CallbackQuery,
     callback_data: ReminderCallback,
 ) -> None:
-    if not callback.message or callback_data.action != "dismiss":
+    if not callback.message or callback_data.action not in {"dismiss", "morning_dismiss"}:
         await callback.answer()
         return
 

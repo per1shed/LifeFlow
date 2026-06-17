@@ -178,6 +178,44 @@ def _ensure_min_sleep_window(
     return bed
 
 
+def _limit_bed_shift_from_habitual(
+    bed: int,
+    habitual_bed: int | None,
+    max_shift_minutes: int,
+) -> int:
+    if habitual_bed is None:
+        return bed
+    diff = circular_diff_minutes(bed, habitual_bed)
+    if abs(diff) <= max_shift_minutes:
+        return bed
+    if diff > 0:
+        return (habitual_bed + max_shift_minutes) % (24 * 60)
+    return (habitual_bed - max_shift_minutes) % (24 * 60)
+
+
+def _adaptive_min_awake_hours(
+    *,
+    circadian_cfg: dict[str, Any],
+    last_sleep_hours: float | None,
+    debt_hours: float,
+) -> float:
+    min_hours = float(circadian_cfg.get("min_awake_hours_before_bed_min", 10.0))
+    max_hours = float(circadian_cfg.get("min_awake_hours_before_bed_max", 14.0))
+
+    effective = max_hours
+    short_sleep_threshold = float(circadian_cfg.get("short_sleep_relax_threshold_hours", 6.0))
+    short_sleep_relax = float(circadian_cfg.get("short_sleep_relax_hours", 2.0))
+    debt_relax_threshold = float(circadian_cfg.get("debt_relax_threshold_hours", 2.0))
+    debt_relax = float(circadian_cfg.get("debt_relax_hours", 1.5))
+
+    if last_sleep_hours is not None and last_sleep_hours <= short_sleep_threshold:
+        effective -= short_sleep_relax
+    if debt_hours >= debt_relax_threshold:
+        effective -= debt_relax
+
+    return max(min_hours, min(max_hours, effective))
+
+
 def _plan_bed_wake(
     *,
     goal: SleepGoal,
@@ -189,15 +227,32 @@ def _plan_bed_wake(
     evidence: dict[str, Any],
 ) -> tuple[int, int, tuple[str, ...]]:
     wind_down = evidence["wind_down_minutes"]
-    max_shift = evidence["circadian"]["max_daily_bed_shift_minutes"]
+    circadian = evidence["circadian"]
+    max_shift_advance = int(circadian.get("max_daily_bed_shift_advance_minutes", 15))
+    max_shift_delay = int(circadian.get("max_daily_bed_shift_delay_minutes", 30))
     goal_bed = minutes_since_midnight(goal.target_bed_hour, goal.target_bed_minute)
     goal_wake = minutes_since_midnight(goal.target_wake_hour, goal.target_wake_minute)
 
     bed_values = [local_minutes(sleep.bed, utc_offset_hours) for sleep in recent]
     habitual_bed = _circular_mean_minutes(bed_values)
+    last_wake_local = None
+    last_sleep_hours = None
+    if recent:
+        last = recent[-1]
+        if last.wake is not None:
+            last_wake_local = local_minutes(last.wake, utc_offset_hours)
+            last_sleep_hours = (last.wake - last.bed).total_seconds() / 3600.0
 
     sleep_minutes = int(round(sleep_need * 60))
     bed_from_wake = (wake_anchor - sleep_minutes - wind_down) % (24 * 60)
+
+    max_shift = max_shift_advance
+    if habitual_bed is not None:
+        # Phase delay (later bedtime) is usually easier than phase advance.
+        if circular_diff_minutes(habitual_bed, goal_bed) > 0:
+            max_shift = max_shift_advance
+        else:
+            max_shift = max_shift_delay
 
     if habitual_bed is not None:
         step_bed = _gradual_bed_toward_goal(habitual_bed, goal_bed, max_shift)
@@ -213,6 +268,23 @@ def _plan_bed_wake(
         bed_minutes = _earlier_bed(bed_from_wake, goal_bed)
 
     extra_reasons: list[str] = []
+
+    # If user woke very late (e.g., 18:00), do not suggest an unrealistically early bedtime.
+    if last_wake_local is not None:
+        min_awake_hours = _adaptive_min_awake_hours(
+            circadian_cfg=circadian,
+            last_sleep_hours=last_sleep_hours,
+            debt_hours=debt_hours,
+        )
+        min_awake_minutes = int(round(min_awake_hours * 60))
+        earliest_bed = (last_wake_local + min_awake_minutes) % (24 * 60)
+        # Compare on an evening-first axis.
+        if _evening_minutes(bed_minutes) < _evening_minutes(earliest_bed):
+            bed_minutes = earliest_bed
+            extra_reasons.append(
+                f"После позднего подъёма держим минимум ~{min_awake_hours:.1f} ч бодрствования (адаптивно)"
+            )
+
     debt_cfg = evidence["debt_recovery"]
     if debt_hours >= debt_cfg["min_debt_hours_for_adjustment"]:
         bed_advance = min(
@@ -226,11 +298,25 @@ def _plan_bed_wake(
         )
 
     bed_minutes = _ensure_min_sleep_window(bed_minutes, wake_anchor, sleep_need, wind_down)
+    # Hard safety: never jump bedtime too far from habitual rhythm in one day.
+    bed_limited = _limit_bed_shift_from_habitual(
+        bed_minutes,
+        habitual_bed,
+        max_shift,
+    )
+    if bed_limited != bed_minutes and habitual_bed is not None:
+        bed_minutes = bed_limited
+        extra_reasons.append(
+            f"Сдвиг ограничен до {max_shift} мин/сутки, чтобы засыпание было реалистичным"
+        )
+
     bed_minutes = round_minutes(bed_minutes)
     wake_minutes = round_minutes(wake_anchor)
 
     if habitual_bed is not None and circular_diff_minutes(habitual_bed, goal_bed) > max_shift:
         nights = _nights_to_goal(bed_minutes, goal_bed, max_shift)
+        if abs(circular_diff_minutes(habitual_bed, goal_bed)) >= 180:
+            extra_reasons.append("При сдвиге >3 ч чаще работает шаг 15 мин каждые 2–3 дня (а не каждый день)")
         extra_reasons.append(
             f"Постепенно к цели {minutes_to_label(goal_bed)} → {minutes_to_label(goal_wake)} "
             f"— шаг ~{max_shift} мин/ночь, ~{nights} дн."
