@@ -42,8 +42,8 @@ _RHYTHM_WAKE = "#8E8CF0"
 _RHYTHM_STABLE_BAND = "#34C759"
 _WEEK_HOURS = 24
 _STABLE_MINUTES = 30
-_WEEK_WINDOW_START_HOUR = 12
-_WEEK_WINDOW_END_HOUR = 39  # 15:00 следующего дня (12 + 27)
+_WEEK_WINDOW_START_HOUR = 15
+_WEEK_WINDOW_END_HOUR = 39  # 15:00 следующего дня (15 + 24)
 
 
 def local_week_bounds(utc_offset_hours: int, week_offset: int = 0) -> tuple[date, date]:
@@ -703,7 +703,7 @@ def render_week_sleep_graph(
         fontweight="700",
         pad=24,
     )
-    midnight_x = _WEEK_WINDOW_START_HOUR + 12
+    midnight_x = float(24)
     ax.axvline(midnight_x, color="#D1D1D6", linewidth=1.1, linestyle=(0, (3, 3)), zorder=1)
     ax.text(
         midnight_x - 0.25,
@@ -727,7 +727,7 @@ def render_week_sleep_graph(
     ax.text(
         0.5,
         1.1,
-        "Горизонтальная шкала: 12:00 → 15:00 следующего дня",
+        "Горизонтальная шкала: 15:00 → 15:00 следующего дня",
         transform=ax.transAxes,
         ha="center",
         fontsize=9,
